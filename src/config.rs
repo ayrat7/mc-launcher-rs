@@ -19,6 +19,11 @@ pub struct Config {
     pub dark: bool,
     pub username: String,
     pub selected_instance: String,
+    pub performance: bool,
+    pub dynamic_color: bool,
+    /// Своя картинка для палитры; пусто — обои рабочего стола.
+    pub wallpaper: String,
+    pub install_skipped: bool,
 }
 
 impl Default for Config {
@@ -30,6 +35,10 @@ impl Default for Config {
             dark: true,
             username: "Player".into(),
             selected_instance: String::new(),
+            performance: false,
+            dynamic_color: true,
+            wallpaper: String::new(),
+            install_skipped: false,
         }
     }
 }

@@ -2,7 +2,7 @@ use std::sync::mpsc::Sender;
 
 use eframe::egui;
 
-use crate::{modrinth::Hit, mojang::VersionEntry};
+use crate::{color::Seed, modrinth::Hit, mojang::VersionEntry};
 
 pub enum Event {
     Progress {
@@ -23,6 +23,8 @@ pub enum Event {
         hits: Vec<Hit>,
     },
     ModsChanged,
+    Seed(Option<Seed>),
+    Installed(Result<std::path::PathBuf, String>),
     JavaFound(Vec<std::path::PathBuf>),
     GameStarted,
     GameExited(String),

@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
 
-use super::widgets::{card, heading};
-use crate::{app::App, events::Event, java, theme};
+use super::widgets::{card, heading, switch};
+use crate::{app::App, events::Event, installer, java};
 
 impl App {
     pub(super) fn settings_tab(&mut self, ui: &mut egui::Ui) {
@@ -79,15 +79,73 @@ impl App {
         });
 
         card(ui, p, |ui| {
-            ui.label(RichText::new("Тема").strong());
+            ui.label(RichText::new("Оформление").strong());
             ui.horizontal(|ui| {
                 let dark = ui.radio_value(&mut self.config.dark, true, "Тёмная").changed();
                 let light = ui.radio_value(&mut self.config.dark, false, "Светлая").changed();
                 if dark || light {
-                    theme::apply(ui.ctx(), self.config.dark);
+                    self.apply_theme();
                     self.save();
                 }
             });
+            if switch(ui, p, &mut self.config.dynamic_color, "Цвета из обоев") {
+                self.refresh_wallpaper(true);
+                self.apply_theme();
+                self.save();
+            }
+            if self.config.dynamic_color {
+                ui.horizontal(|ui| {
+                    if ui.button("Выбрать картинку").clicked() {
+                        let picked = rfd::FileDialog::new()
+                            .add_filter("Картинки", &["png", "jpg", "jpeg", "bmp"])
+                            .pick_file();
+                        if let Some(path) = picked {
+                            self.config.wallpaper = path.display().to_string();
+                            self.refresh_wallpaper(true);
+                            self.save();
+                        }
+                    }
+                    if ui.button("Обои рабочего стола").clicked() {
+                        self.config.wallpaper.clear();
+                        self.refresh_wallpaper(true);
+                        self.save();
+                    }
+                });
+            }
+        });
+
+        card(ui, p, |ui| {
+            ui.label(RichText::new("Производительность").strong());
+            if switch(ui, p, &mut self.config.performance, "Performance Mode") {
+                self.apply_theme();
+                self.save();
+            }
+            ui.label(
+                RichText::new(
+                    "Выключает анимации лаунчера, сворачивает его на время игры \
+                     и добавляет Java флаги G1GC.",
+                )
+                .color(p.on_surface_variant),
+            );
+        });
+
+        card(ui, p, |ui| {
+            ui.label(RichText::new("Установка").strong());
+            ui.label(
+                RichText::new(format!("Версия {}", env!("CARGO_PKG_VERSION")))
+                    .color(p.on_surface_variant),
+            );
+            if installer::is_installed() {
+                let button = egui::Button::new("Удалить лаунчер");
+                if ui.add_enabled(!self.busy(), button).clicked() && installer::confirm_uninstall() {
+                    match installer::uninstall() {
+                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.error = Some(format!("{e:#}")),
+                    }
+                }
+            } else if ui.button("Установить на компьютер").clicked() {
+                self.show_installer = true;
+            }
         });
     }
 }

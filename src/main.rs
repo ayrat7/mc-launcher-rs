@@ -2,17 +2,22 @@
 
 mod account;
 mod app;
+mod cli;
+mod color;
 mod config;
 mod events;
 mod fabric;
+mod installer;
 mod instance;
 mod java;
 mod launch;
+mod modfile;
 mod modrinth;
 mod mojang;
 mod theme;
 mod ui;
 mod util;
+mod wallpaper;
 
 use std::sync::Mutex;
 
@@ -30,6 +35,11 @@ fn init_logging() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Команды без окна выполняются до открытия лога, чтобы не затирать его.
+    let autoplay = match cli::run(std::env::args().skip(1).collect())? {
+        cli::Next::Exit => return Ok(()),
+        cli::Next::Window { play } => play,
+    };
     init_logging();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -44,7 +54,7 @@ fn main() -> anyhow::Result<()> {
     eframe::run_native(
         "MC Launcher",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, handle, autoplay)?))),
     )
     .map_err(|e| anyhow::anyhow!("Не удалось запустить интерфейс: {e}"))
 }

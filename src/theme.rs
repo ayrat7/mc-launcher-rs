@@ -1,5 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Theme, Visuals};
 
+use crate::color::{self, Seed};
+
 /// Цветовые роли Material Design 3.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -20,7 +22,31 @@ const fn rgb(hex: u32) -> Color32 {
 }
 
 impl Palette {
-    pub const fn new(dark: bool) -> Self {
+    /// Без `seed` — базовая фиолетовая тема M3.
+    pub fn new(dark: bool, seed: Option<Seed>) -> Self {
+        let base = Self::baseline(dark);
+        let Some(seed) = seed else { return base };
+        let scale = (seed.chroma / 30.0).clamp(0.0, 1.0);
+        let make = |chroma: f32, tone: f32| {
+            let [r, g, b] = color::tone(seed.hue, chroma * scale, tone);
+            Color32::from_rgb(r, g, b)
+        };
+        let pick = |d: f32, l: f32| if dark { d } else { l };
+        Self {
+            primary: make(48.0, pick(80.0, 40.0)),
+            on_primary: make(48.0, pick(20.0, 100.0)),
+            surface: make(5.0, pick(6.0, 98.0)),
+            surface_container: make(7.0, pick(12.0, 94.0)),
+            secondary_container: make(18.0, pick(30.0, 90.0)),
+            on_secondary_container: make(18.0, pick(90.0, 10.0)),
+            on_surface: make(5.0, pick(90.0, 10.0)),
+            on_surface_variant: make(9.0, pick(80.0, 30.0)),
+            outline: make(9.0, pick(60.0, 50.0)),
+            error: base.error,
+        }
+    }
+
+    const fn baseline(dark: bool) -> Self {
         if dark {
             Self {
                 primary: rgb(0xD0BCFF),
@@ -51,8 +77,7 @@ impl Palette {
     }
 }
 
-pub fn apply(ctx: &egui::Context, dark: bool) {
-    let p = Palette::new(dark);
+pub fn apply(ctx: &egui::Context, p: Palette, dark: bool, performance: bool) {
     let (theme, mut v) = if dark {
         (Theme::Dark, Visuals::dark())
     } else {
@@ -73,7 +98,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         &mut w.active,
         &mut w.open,
     ] {
-        state.corner_radius = CornerRadius::same(8);
+        state.corner_radius = CornerRadius::same(12);
         state.fg_stroke.color = p.on_surface;
         state.bg_fill = p.secondary_container;
         state.weak_bg_fill = p.secondary_container;
@@ -85,6 +110,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
     ctx.set_theme(theme);
     ctx.set_visuals_of(theme, v);
     ctx.all_styles_mut(|style| {
+        style.animation_time = if performance { 0.0 } else { 0.18 };
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
         style.spacing.interact_size.y = 30.0;

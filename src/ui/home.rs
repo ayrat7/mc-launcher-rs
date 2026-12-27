@@ -1,6 +1,6 @@
 use eframe::egui::{self, RichText};
 
-use super::widgets::{card, filled_button, heading};
+use super::widgets::{card, filled_button, heading, switch};
 use crate::{account, app::App};
 
 impl App {
@@ -51,6 +51,10 @@ impl App {
                 None => {
                     ui.label("Сборок пока нет — создайте её на вкладке «Инстансы».");
                 }
+            }
+            if switch(ui, p, &mut self.config.performance, "Performance Mode") {
+                self.apply_theme();
+                self.save();
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {

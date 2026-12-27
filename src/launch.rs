@@ -172,6 +172,21 @@ async fn prepare(
         "-Dlog4j2.formatMsgNoLookups=true".to_string(),
     ];
     jvm.extend(log_arg);
+    if config.performance {
+        // G1 с короткими паузами; экспериментальные опции открываются первыми.
+        jvm.extend(
+            [
+                "-XX:+UnlockExperimentalVMOptions",
+                "-XX:+UseG1GC",
+                "-XX:G1NewSizePercent=20",
+                "-XX:G1ReservePercent=20",
+                "-XX:MaxGCPauseMillis=50",
+                "-XX:G1HeapRegionSize=32M",
+                "-XX:+ParallelRefProcEnabled",
+            ]
+            .map(String::from),
+        );
+    }
     let mut game = Vec::new();
     if let Some(args) = &version.arguments {
         flatten(&args.jvm, &mut jvm);

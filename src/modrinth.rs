@@ -1,14 +1,15 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Client;
 use serde::Deserialize;
 
 use crate::{
     events::Reporter,
+    modfile,
     util::{self, Download},
 };
 
@@ -84,6 +85,32 @@ pub async fn search(client: &Client, query: &str, game: &str) -> Result<Vec<Hit>
     Ok(response.hits)
 }
 
+impl Version {
+    fn main_file(&self) -> Result<&ModFile> {
+        let file = self
+            .files
+            .iter()
+            .find(|f| f.primary)
+            .or_else(|| self.files.first())
+            .ok_or_else(|| anyhow!("у версии мода нет файлов"))?;
+        let name = util::safe_relative(&file.filename)?;
+        if !file.filename.ends_with(".jar") || name.components().count() != 1 {
+            bail!("неожиданное имя файла мода: {}", file.filename);
+        }
+        Ok(file)
+    }
+}
+
+impl ModFile {
+    fn download_to(&self, dir: &Path) -> Download {
+        Download {
+            url: self.url.clone(),
+            path: dir.join(&self.filename),
+            sha1: self.hashes.sha1.clone(),
+        }
+    }
+}
+
 async fn best_version(client: &Client, project: &str, game: &str) -> Result<Version> {
     let url = util::url_with(API, &["project", project, "version"])?;
     let games = serde_json::to_string(&[game])?;
@@ -145,22 +172,11 @@ pub async fn install(
         if !visited.insert(version.project_id.clone()) {
             continue;
         }
-        let file = version
-            .files
-            .iter()
-            .find(|f| f.primary)
-            .or_else(|| version.files.first())
-            .ok_or_else(|| anyhow!("у версии мода нет файлов"))?;
-        let name = util::safe_relative(&file.filename)?;
-        if !file.filename.ends_with(".jar") || name.components().count() != 1 {
-            bail!("неожиданное имя файла мода: {}", file.filename);
-        }
-        let item = Download {
-            url: file.url.clone(),
-            path: mods.join(name),
-            sha1: file.hashes.sha1.clone(),
-        };
-        files.insert(version.project_id.clone(), (file.filename.clone(), item));
+        let file = version.main_file()?;
+        files.insert(
+            version.project_id.clone(),
+            (file.filename.clone(), file.download_to(mods)),
+        );
         for dep in version.dependencies {
             if dep.dependency_type == "required" {
                 queue.push_back((dep.project_id, dep.version_id));
@@ -174,35 +190,104 @@ pub async fn install(
     let mut index = read_index(mods);
     let count = files.len();
     for (id, (name, _)) in files {
+        // Свежий файл включён, поэтому отключённая копия больше не нужна.
+        delete_if_exists(&mods.join(format!("{name}.disabled")))?;
         if let Some(old) = index.insert(id, name.clone()) {
-            if old != name {
-                if let Ok(old) = util::safe_relative(&old) {
-                    let _ = tokio::fs::remove_file(mods.join(old)).await;
-                }
+            if old != name && util::safe_relative(&old).is_ok() {
+                delete_if_exists(&mods.join(&old))?;
+                delete_if_exists(&mods.join(format!("{old}.disabled")))?;
             }
         }
+        modfile::disable_duplicates(mods, &name)?;
     }
-    tokio::fs::write(mods.join(INDEX), serde_json::to_vec_pretty(&index)?).await?;
+    write_index(mods, &index)?;
     Ok(count)
 }
 
-pub fn installed(mods: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(mods) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jar"))
-        .collect();
-    out.sort();
-    out
+fn write_index(mods: &Path, index: &BTreeMap<String, String>) -> Result<()> {
+    std::fs::write(mods.join(INDEX), serde_json::to_vec_pretty(index)?)?;
+    Ok(())
 }
 
-pub fn remove(mods: &Path, file: &Path) -> Result<()> {
-    std::fs::remove_file(file)?;
+fn delete_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("удаление {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Имена файлов, установленных с Modrinth.
+pub fn managed(mods: &Path) -> HashSet<String> {
+    read_index(mods).into_values().collect()
+}
+
+pub fn remove(mods: &Path, path: &Path, file: &str) -> Result<()> {
+    std::fs::remove_file(path).with_context(|| format!("удаление {file}"))?;
     let mut index = read_index(mods);
-    index.retain(|_, name| file.file_name().is_none_or(|f| f != name.as_str()));
-    std::fs::write(mods.join(INDEX), serde_json::to_vec_pretty(&index)?)?;
+    index.retain(|_, name| name != file);
+    write_index(mods, &index)
+}
+
+/// Скачивает мод заново. Старый файл заменяется только после успешной загрузки.
+pub async fn reinstall(
+    client: &Client,
+    mods: &Path,
+    file: &str,
+    enabled: bool,
+    game: &str,
+    rep: &Reporter,
+) -> Result<()> {
+    let current = if enabled {
+        mods.join(file)
+    } else {
+        mods.join(format!("{file}.disabled"))
+    };
+    let project = read_index(mods)
+        .into_iter()
+        .find(|(_, name)| name == file)
+        .map(|(id, _)| id);
+    let version = match &project {
+        Some(id) => best_version(client, id, game).await?,
+        None => {
+            // Импортированный вручную файл ищется на Modrinth по хешу.
+            let path = current.clone();
+            let sha1 = tokio::task::spawn_blocking(move || util::sha1_file(&path)).await??;
+            let url = util::url_with(API, &["version_file", &sha1])?;
+            util::get_json::<Version>(client, &url)
+                .await
+                .context("этого файла нет на Modrinth, импортируйте его заново")?
+        }
+    };
+    let source = version.main_file()?;
+    let temp = mods.join(".reinstall");
+    let item = source.download_to(&temp);
+    let fresh = item.path.clone();
+    // Остаток прерванной попытки не должен считаться свежей копией.
+    delete_if_exists(&fresh)?;
+    util::download_all(client, vec![item], "Переустановка", rep).await?;
+
+    let name = if project.is_some() {
+        source.filename.clone()
+    } else {
+        file.to_string()
+    };
+    std::fs::rename(&fresh, mods.join(&name))?;
+    let _ = std::fs::remove_dir(&temp);
+    if name != file {
+        delete_if_exists(&mods.join(file))?;
+    }
+    delete_if_exists(&mods.join(format!("{name}.disabled")))?;
+    if let Some(id) = project {
+        let mut index = read_index(mods);
+        index.insert(id.clone(), name.clone());
+        write_index(mods, &index)?;
+        // Доставляет пропавшие зависимости; сам файл уже на месте.
+        install(client, mods, &id, game, rep).await?;
+    }
+    if !enabled {
+        modfile::set_enabled(mods, &name, false)?;
+    }
     Ok(())
 }

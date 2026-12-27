@@ -1,7 +1,9 @@
 mod home;
+mod installer;
 mod instances;
 mod logs;
 mod mods;
+pub mod motion;
 mod settings;
 pub mod widgets;
 
@@ -12,6 +14,12 @@ use crate::app::{App, Tab};
 impl App {
     pub fn draw(&mut self, ctx: &egui::Context) {
         let p = self.palette();
+        if self.show_installer {
+            self.installer_screen(ctx);
+            return;
+        }
+        // Rail и статус не участвуют в каскаде, но им нужен флаг анимаций.
+        self.animate_from(self.tab_since);
         egui::SidePanel::left("rail")
             .exact_width(96.0)
             .resizable(false)
@@ -27,6 +35,8 @@ impl App {
                 ] {
                     if widgets::rail_item(ui, p, tab, label, self.tab == tab) {
                         self.tab = tab;
+                        self.tab_since = ui.input(|i| i.time);
+                        ui.ctx().request_repaint();
                     }
                 }
             });
@@ -38,6 +48,8 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.surface).inner_margin(Margin::same(20)))
             .show(ctx, |ui| {
+                // Счётчик каскада начинается заново для содержимого вкладки.
+                self.animate_from(self.tab_since);
                 if let Some(error) = self.error.clone() {
                     widgets::card(ui, p, |ui| {
                         ui.label(RichText::new(error).color(p.error));
@@ -60,6 +72,22 @@ impl App {
                         Tab::Logs => {}
                     });
             });
+
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("drop"),
+            ));
+            let area = ctx.screen_rect();
+            painter.rect_filled(area, 0.0, p.surface.gamma_multiply(0.9));
+            painter.text(
+                area.center(),
+                egui::Align2::CENTER_CENTER,
+                "Отпустите .jar, чтобы импортировать",
+                egui::FontId::proportional(22.0),
+                p.primary,
+            );
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
